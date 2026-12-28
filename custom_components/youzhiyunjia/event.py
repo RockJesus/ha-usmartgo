@@ -1,13 +1,15 @@
-"""门锁事件平台：开锁/上锁/门铃请求/开锁失败。
+"""门锁事件平台：开锁/上锁/远程开锁请求/开锁失败。
 
-导入期安全：设备类枚举在不同 HA 版本存在差异，采用防御式导入
-（枚举缺失时降级为 None，绝不阻断平台加载）。
+使用 HA EventEntity 原生触发机制（_trigger_event），每次新的开锁/上锁事件
+都会产生一次事件触发，供自动化以 event 实体触发器使用。
 """
 from __future__ import annotations
 
+import json
+
 from homeassistant.components.event import EventEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -25,6 +27,7 @@ except (ImportError, AttributeError):
 EVENT_TYPE_MAP = {
     "UNLOCKED": "unlocked",
     "LOCKED": "locked",
+    "LOCK_INDOOR_BUTTON_UNLOCK": "unlocked",
     "REMOTE_UNLOCK": "remote_unlock_request",
     "LOCK_FINGERPRINT_FRONZEN": "unlock_failed",
 }
@@ -36,6 +39,8 @@ def _method_label(value) -> str | None:
     if value is None:
         return None
     if isinstance(value, str):
+        if value.isdigit():
+            return UNLOCK_METHODS_LEGACY.get(int(value), value)
         return UNLOCK_METHODS.get(value, value)
     if isinstance(value, int):
         return UNLOCK_METHODS_LEGACY.get(value, str(value))
@@ -69,6 +74,14 @@ class KiwikLockEvent(CoordinatorEntity, EventEntity):
         super().__init__(coordinator)
         self._did = did
         self._attr_unique_id = f"{did}_event"
+        self._last_event_key: str | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        # 启动时记录当前最新事件，避免把历史事件当成新事件重复触发
+        last = self._last_event()
+        if last:
+            self._last_event_key = self._event_key(last)
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -80,34 +93,53 @@ class KiwikLockEvent(CoordinatorEntity, EventEntity):
             model=device.get("type") or "LOCK",
         )
 
-    @property
-    def native_value(self) -> str | None:
-        last = (
-            self.coordinator.data.get("states", {})
+    def _last_event(self) -> dict | None:
+        return (
+            (self.coordinator.data or {})
+            .get("states", {})
             .get(self._did, {})
             .get("last_event")
         )
-        if not last:
-            return None
-        return EVENT_TYPE_MAP.get(last.get("name"))
 
-    @property
-    def extra_state_attributes(self) -> dict:
-        attrs: dict = {}
-        last = (
-            self.coordinator.data.get("states", {})
-            .get(self._did, {})
-            .get("last_event")
+    @staticmethod
+    def _event_key(event: dict) -> str:
+        return json.dumps(
+            [
+                event.get("name"),
+                event.get("created_at"),
+                event.get("data") or {},
+            ],
+            sort_keys=True,
+            ensure_ascii=False,
+            default=str,
         )
-        if last:
-            attrs["event_name"] = last.get("name")
-            attrs["created_at"] = last.get("created_at")
-            data = last.get("data") or {}
-            lock_user = data.get("lock_user") or {}
-            if lock_user:
-                attrs["user_id"] = lock_user.get("id")
-                attrs["method"] = _method_label(lock_user.get("type"))
-            if data.get("image_url"):
-                # 抓拍图仅本地引用，不落库
-                attrs["image_url"] = data.get("image_url")
+
+    @staticmethod
+    def _event_attributes(event: dict) -> dict:
+        attrs: dict = {
+            "event_name": event.get("name"),
+            "created_at": event.get("created_at"),
+        }
+        data = event.get("data") or {}
+        lock_user = data.get("lock_user") or {}
+        if lock_user:
+            attrs["user_id"] = lock_user.get("id")
+            attrs["method"] = _method_label(lock_user.get("type"))
+        image = data.get("image_uri") or data.get("image_url")
+        if image:
+            attrs["image_url"] = image
         return attrs
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        last = self._last_event()
+        if last:
+            key = self._event_key(last)
+            if self._last_event_key is None:
+                self._last_event_key = key
+            elif key != self._last_event_key:
+                self._last_event_key = key
+                event_type = EVENT_TYPE_MAP.get(last.get("name") or "")
+                if event_type:
+                    self._trigger_event(event_type, self._event_attributes(last))
+        super()._handle_coordinator_update()

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -20,7 +20,18 @@ _LOGGER = logging.getLogger(__name__)
 
 # 事件去重窗口（社区已知同一事件可能被多个 WS 连接重复推送）
 _DEDUP_LIMIT = 64
-_EVENT_KEY = ("device_id", "name", "created_at")
+
+
+def _event_time(event: dict[str, Any]) -> datetime:
+    """解析事件时间用于排序；无法解析时排在最前。"""
+    raw = event.get("created_at")
+    if isinstance(raw, str) and raw:
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    return datetime.fromtimestamp(0, tz=timezone.utc)
 
 
 class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -47,9 +58,9 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             on_event=self._async_on_event,
             on_connected=lambda: _LOGGER.info("优智云家 WS 已就绪"),
         )
-        # 兼容不同 HA 版本的后台任务 API（缺失时降级 asyncio.create_task）
+        # 优先使用 HA 的后台任务 API，缺失时降级 asyncio.create_task
         try:
-            self._ws_task = self.hass.launch_async_background_task(
+            self._ws_task = self.hass.async_create_background_task(
                 coro, "youzhiyunjia-ws"
             )
         except (AttributeError, TypeError):
@@ -90,10 +101,11 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # REST 事件兜底：WS 断线期间也能恢复状态（首次刷新同样生效）
         for did, state in states.items():
             try:
-                events = await self.client.async_get_events(did, per_page=5)
+                events = await self.client.async_get_events(did, per_page=15)
             except Exception:  # noqa: BLE001
                 continue
-            for event in events:
+            # 按时间从旧到新合并，保证最后留下的是最新事件（接口顺序不保证）
+            for event in sorted(events, key=_event_time):
                 self._apply_event(state, event)
 
         return {
@@ -124,6 +136,7 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         name = event.get("name")
         state["state"] = {
             "UNLOCKED": "unlocked",
+            "LOCK_INDOOR_BUTTON_UNLOCK": "unlocked",
             "LOCKED": "locked",
         }.get(name, state["state"])
         if name:

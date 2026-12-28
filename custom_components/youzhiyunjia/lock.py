@@ -51,6 +51,8 @@ def _method_label(value) -> str | None:
     if value is None:
         return None
     if isinstance(value, str):
+        if value.isdigit():
+            return UNLOCK_METHODS_LEGACY.get(int(value), value)
         return UNLOCK_METHODS.get(value, value)
     if isinstance(value, int):
         return UNLOCK_METHODS_LEGACY.get(value, str(value))

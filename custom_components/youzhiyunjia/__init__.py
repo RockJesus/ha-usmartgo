@@ -26,7 +26,15 @@ from .coordinator import KiwikCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.LOCK, Platform.EVENT, Platform.SENSOR]
+PLATFORMS = [
+    Platform.LOCK,
+    Platform.EVENT,
+    Platform.SENSOR,
+    Platform.BINARY_SENSOR,
+    Platform.CAMERA,
+    Platform.TEXT,
+    Platform.BUTTON,
+]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -65,7 +73,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await coordinator.async_start()
     entry.async_on_unload(coordinator.async_shutdown)
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
+
+
+async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """选项变更后自动重载集成，使轮询间隔/密码立即生效。"""
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

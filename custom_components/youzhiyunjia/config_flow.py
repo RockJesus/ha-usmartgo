@@ -157,31 +157,56 @@ class KiwikOptionsFlowHandler(config_entries.OptionsFlow):
     async def async_step_init(
         self, user_input: dict | None = None
     ) -> FlowResult:
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
-        return self.async_show_form(step_id="init", data_schema=self._schema())
+            unlock_password = str(
+                user_input.get(CONF_UNLOCK_PASSWORD) or ""
+            ).strip()
+            if unlock_password and not (
+                len(unlock_password) == 6 and unlock_password.isdigit()
+            ):
+                errors[CONF_UNLOCK_PASSWORD] = "invalid_unlock_password"
+            else:
+                normalized = {
+                    **user_input,
+                    CONF_UNLOCK_PASSWORD: unlock_password,
+                }
+                return self.async_create_entry(title="", data=normalized)
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self._schema(user_input if errors else None),
+            errors=errors,
+        )
 
-    def _schema(self) -> vol.Schema:
+    def _schema(self, values: dict | None = None) -> vol.Schema:
         options = self._config_entry.options
         data = self._config_entry.data
+        values = values or {}
         return vol.Schema(
             {
                 vol.Optional(
                     CONF_WS_URL,
-                    default=options.get(CONF_WS_URL)
+                    default=values.get(CONF_WS_URL)
+                    or options.get(CONF_WS_URL)
                     or data.get(CONF_WS_URL)
                     or DEFAULT_WS_URL,
                 ): str,
                 vol.Optional(
                     CONF_UNLOCK_PASSWORD,
-                    default=options.get(CONF_UNLOCK_PASSWORD)
-                    or data.get(CONF_UNLOCK_PASSWORD)
-                    or "",
+                    default=values.get(CONF_UNLOCK_PASSWORD)
+                    if CONF_UNLOCK_PASSWORD in values
+                    else (
+                        options.get(CONF_UNLOCK_PASSWORD)
+                        or data.get(CONF_UNLOCK_PASSWORD)
+                        or ""
+                    ),
                 ): str,
                 vol.Optional(
                     CONF_POLL_INTERVAL,
                     default=int(
-                        options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
+                        values.get(CONF_POLL_INTERVAL)
+                        if CONF_POLL_INTERVAL in values
+                        else options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
                     ),
                 ): vol.All(int, vol.Range(min=10)),
             }

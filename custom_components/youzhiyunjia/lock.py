@@ -12,14 +12,10 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .client import KiwikAuthError, KiwikCommandError, KiwikConnectionError, build_unlock_data
-from .const import (
-    CONF_UNLOCK_PASSWORD,
-    DOMAIN,
-    UNLOCK_METHODS,
-    UNLOCK_METHODS_LEGACY,
-)
+from .client import KiwikAuthError, KiwikCommandError, KiwikConnectionError
+from .const import DOMAIN
 from .coordinator import KiwikCoordinator
+from .util import event_label, event_summary, normalize_method
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,19 +40,6 @@ async def async_setup_entry(
         {},
         "async_remote_unlock",
     )
-
-
-def _method_label(value) -> str | None:
-    """把开锁方式值映射为中文（支持字符串枚举与旧数值）。"""
-    if value is None:
-        return None
-    if isinstance(value, str):
-        if value.isdigit():
-            return UNLOCK_METHODS_LEGACY.get(int(value), value)
-        return UNLOCK_METHODS.get(value, value)
-    if isinstance(value, int):
-        return UNLOCK_METHODS_LEGACY.get(value, str(value))
-    return str(value)
 
 
 class KiwikLock(CoordinatorEntity, LockEntity):
@@ -85,11 +68,14 @@ class KiwikLock(CoordinatorEntity, LockEntity):
             model=device.get("type") or "LOCK",
         )
 
+    def _state_data(self) -> dict:
+        return (
+            self.coordinator.data.get("states", {}).get(self._did, {})
+        )
+
     @property
     def _state(self) -> str | None:
-        return (
-            self.coordinator.data.get("states", {}).get(self._did, {}).get("state")
-        )
+        return self._state_data().get("state")
 
     @property
     def is_locked(self) -> bool | None:
@@ -101,26 +87,30 @@ class KiwikLock(CoordinatorEntity, LockEntity):
     @property
     def extra_state_attributes(self) -> dict:
         attrs: dict = {}
-        last = (
-            self.coordinator.data.get("states", {})
-            .get(self._did, {})
-            .get("last_event")
-        )
-        if last:
-            data = last.get("data") or {}
-            lock_user = data.get("lock_user") or {}
-            attrs["last_event"] = last.get("name")
-            attrs["last_event_at"] = last.get("created_at")
-            if lock_user:
-                attrs["last_user_id"] = lock_user.get("id")
-                attrs["last_method"] = _method_label(
-                    lock_user.get("type")
-                )
+        state_data = self._state_data()
         users = self.coordinator.data.get("users", {}).get(self._did, [])
+        last = state_data.get("last_event")
+        if last:
+            summary = event_summary(last, users)
+            attrs["last_event"] = last.get("name")
+            attrs["last_event_label"] = event_label(last.get("name"), last.get("level"))
+            attrs["last_event_at"] = last.get("created_at")
+            if summary.get("user_id") is not None:
+                attrs["last_user_id"] = summary.get("user_id")
+            if summary.get("user_alias"):
+                attrs["last_user_alias"] = summary.get("user_alias")
+            if summary.get("method"):
+                attrs["last_method"] = summary.get("method")
+            if summary.get("image_url"):
+                attrs["last_image_url"] = summary.get("image_url")
+        if state_data.get("optimistic"):
+            attrs["optimistic"] = True
+            attrs["last_command"] = state_data.get("last_command")
+            attrs["last_command_at"] = state_data.get("last_command_at")
         if users:
             attrs["users"] = [
                 {
-                    "type": _method_label(u.get("type")),
+                    "type": normalize_method(u.get("type")),
                     "number": u.get("number"),
                     "alias": u.get("alias") or "",
                 }
@@ -129,7 +119,11 @@ class KiwikLock(CoordinatorEntity, LockEntity):
         return attrs
 
     async def async_unlock(self, **kwargs) -> None:
-        """lock.unlock：本地生成开锁数据 + 安全密码换 secureToken + WS 发送开锁指令。"""
+        """lock.unlock：安全密码换 secureToken + WS 发送开锁指令。"""
+        await self.async_remote_unlock()
+
+    async def async_open(self, **kwargs) -> None:
+        """lock.open：门锁只支持远程开锁，复用开锁流程。"""
         await self.async_remote_unlock()
 
     async def async_lock(self, **kwargs) -> None:
@@ -137,31 +131,8 @@ class KiwikLock(CoordinatorEntity, LockEntity):
         raise HomeAssistantError("该门锁暂不支持远程上锁")
 
     async def async_remote_unlock(self) -> None:
-        password = str(
-            self._entry.options.get(CONF_UNLOCK_PASSWORD)
-            or self._entry.data.get(CONF_UNLOCK_PASSWORD)
-            or ""
-        ).strip()
-        if not password:
-            raise HomeAssistantError(
-                "未配置远程开锁密码：请到 设置 → 设备与服务 → 优智云家 UZEEK → 配置 "
-                "填写 App 里的 6 位安全密码"
-            )
-        device = self.coordinator.data.get("devices", {}).get(self._did, {})
-        pk = str(device.get("pk") or "")
-        uid = str(
-            self.coordinator.data.get("uid")
-            or self._entry.data.get("user_id")
-            or ""
-        )
-        unlock_data = build_unlock_data(pk, uid, True)
-        if not unlock_data:
-            raise HomeAssistantError("设备信息缺少 pk 或用户 ID，无法生成开锁指令")
         try:
-            secure_token = await self.coordinator.client.async_get_access_token(password)
-            await self.coordinator.client.async_send_ctrl(
-                self._did, unlock_data, secure_token
-            )
+            await self.coordinator.async_remote_unlock(self._did)
         except (KiwikAuthError, KiwikCommandError, KiwikConnectionError) as err:
             raise HomeAssistantError(str(err)) from err
         _LOGGER.info("已向门锁 %s 发送远程开锁指令", self._did)

@@ -39,10 +39,12 @@ from .const import (
     KIWIK_REST_API,
     KIWIK_REDIRECT_URI,
     KIWIK_WS,
+    PATH_DEVICE_ABILITIES,
     PATH_DEVICE_EVENTS,
     PATH_GROUP_DEVICES,
     PATH_GROUPS,
     PATH_LOCK_USERS,
+    PATH_LOCK_USER_ALIAS,
     PATH_MFA_TOKENS,
     PATH_OAUTH_AUTHORIZE,
     PATH_OAUTH_TOKEN,
@@ -410,6 +412,11 @@ class KiwikClient:
             return
         self._access_token = body["access_token"]
         self._refresh_token = body.get("refresh_token") or self._refresh_token
+        try:
+            expires_in = int(body.get("expires_in") or 86400)
+        except (TypeError, ValueError):
+            expires_in = 86400
+        self._token_expires_at = time.monotonic() + expires_in - 120
 
     async def _request(
         self, method: str, path: str, **kwargs: Any
@@ -472,8 +479,75 @@ class KiwikClient:
             gid = group.get("gid")
             if not gid:
                 continue
-            devices.extend(await self.async_get_group_devices(gid))
+            group_name = str(group.get("name") or "")
+            for device in await self.async_get_group_devices(gid):
+                if isinstance(device, dict):
+                    devices.append({**device, "group_name": group_name})
         return devices
+
+    async def async_get_device_abilities(self, did: str) -> list[dict[str, Any]]:
+        """设备能力列表（GET /restapi/devices/{did}/abilities）。
+
+        返回 [{type, value, updated_at}]；部分未激活/模拟设备会返回空列表。
+        """
+        resp = await self._request(
+            "GET", PATH_DEVICE_ABILITIES.format(did=did)
+        )
+        data = await self._json(resp)
+        return _first_list(data, "abilities")
+
+    async def async_update_lock_user_alias(
+        self, did: str, user_type: str, number: Any, alias: str
+    ) -> None:
+        """修改门锁用户别名（PUT /api/locks/{did}/users/{type}/{number}/alias）。
+
+        请求体是 JSON 字符串（不是对象），成功返回 204。
+        """
+        path = PATH_LOCK_USER_ALIAS.format(
+            did=did, user_type=user_type, number=number
+        )
+        resp = await self._request("PUT", path, json=alias)
+        text = await resp.text()
+        if resp.status not in (200, 204):
+            message = ""
+            try:
+                body = json.loads(text)
+                if isinstance(body, dict):
+                    message = str(body.get("message") or body.get("detail") or "")
+            except (json.JSONDecodeError, ValueError):
+                pass
+            raise KiwikCommandError(
+                f"修改用户别名失败（HTTP {resp.status}）"
+                + (f"：{message}" if message else "")
+            )
+
+    async def async_download_image(self, url: str) -> bytes:
+        """下载事件抓拍图片（CDN 地址通常无需鉴权，401/403 时带上 token 重试）。"""
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            raise KiwikConnectionError("无效的图片地址")
+        headers = {"User-Agent": _USER_AGENT}
+        for attempt in (1, 2):
+            try:
+                async with self._session.get(
+                    url, headers=headers, timeout=_TIMEOUT
+                ) as resp:
+                    if resp.status in (401, 403) and attempt == 1 and self._access_token:
+                        await resp.release()
+                        headers.update({
+                            "Authorization": f"Bearer {self._access_token}",
+                            "X-Kiwik-Client-Id": self._client_id,
+                        })
+                        continue
+                    if resp.status != 200:
+                        raise KiwikConnectionError(
+                            f"下载图片失败（HTTP {resp.status}）"
+                        )
+                    return await resp.read()
+            except asyncio.TimeoutError as err:
+                raise KiwikConnectionError("下载图片超时") from err
+            except aiohttp.ClientError as err:
+                raise KiwikConnectionError(f"下载图片失败: {err}") from err
+        raise KiwikConnectionError("下载图片失败")
 
     async def async_get_events(
         self,
@@ -679,20 +753,23 @@ class KiwikClient:
                     else:
                         payload = raw.get("payload") or {}
                         code = payload.get("errorCode") or payload.get("message") or "未知错误"
-                        future.set_exception(KiwikCommandError(f"设备拒绝了开锁指令：{code}"))
+                        future.set_exception(KiwikCommandError(f"设备拒绝了控制指令：{code}"))
                 return
             if header_name == "Pong":
                 return
         msg = raw.get("payload", raw)
         if not isinstance(msg, dict):
             return
-        name = msg.get("name")
+        name = msg.get("name") or msg.get("event")
         if not name:
             return
         event = {
-            "device_id": msg.get("device_id") or msg.get("did"),
+            "device_id": (
+                msg.get("device_id") or msg.get("did") or msg.get("deviceId")
+            ),
             "name": name,
-            "data": msg.get("data") or {},
+            "level": msg.get("level"),
+            "data": msg.get("data") if isinstance(msg.get("data"), dict) else {},
             "created_at": msg.get("created_at"),
         }
         await on_event(event)

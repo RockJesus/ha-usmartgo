@@ -37,14 +37,32 @@ async def async_get_config_entry_diagnostics(
     devices: dict = {}
     if coordinator and coordinator.data:
         for did, device in coordinator.data.get("devices", {}).items():
+            state = (
+                coordinator.data.get("states", {}).get(str(did), {})
+                if isinstance(coordinator.data.get("states"), dict)
+                else {}
+            )
+            abilities = (
+                coordinator.data.get("abilities", {}).get(str(did), {})
+                if isinstance(coordinator.data.get("abilities"), dict)
+                else {}
+            )
+            users = (
+                coordinator.data.get("users", {}).get(str(did), [])
+                if isinstance(coordinator.data.get("users"), dict)
+                else []
+            )
+            last = state.get("last_event") if isinstance(state, dict) else None
             devices[str(did)] = {
                 "type": device.get("type"),
                 "name": device.get("name"),
-                "state": (
-                    coordinator.data.get("states", {})
-                    .get(str(did), {})
-                    .get("state")
-                ),
+                "state": state.get("state") if isinstance(state, dict) else None,
+                "optimistic": state.get("optimistic") if isinstance(state, dict) else None,
+                "last_event": last.get("name") if isinstance(last, dict) else None,
+                "last_event_at": last.get("created_at") if isinstance(last, dict) else None,
+                "user_count": len(users) if isinstance(users, list) else None,
+                "ability_count": len(abilities) if isinstance(abilities, dict) else None,
+                "abilities": abilities,
             }
 
     return {
@@ -52,4 +70,8 @@ async def async_get_config_entry_diagnostics(
         "options": options,
         "device_count": len(devices),
         "devices": devices,
+        "ws_task_running": bool(
+            coordinator and getattr(coordinator, "_ws_task", None)
+            and not coordinator._ws_task.done()
+        ),
     }

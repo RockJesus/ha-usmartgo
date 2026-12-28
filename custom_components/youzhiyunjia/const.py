@@ -22,7 +22,9 @@ PATH_USER = "/restapi/user"                             # GET 当前用户
 PATH_GROUPS = "/restapi/groups"                         # GET 家庭组列表
 PATH_GROUP_DEVICES = "/restapi/groups/{gid}/devices"    # GET 组内设备
 PATH_DEVICE_EVENTS = "/api/devices/{did}/events"        # GET 设备事件(轮询)
+PATH_DEVICE_ABILITIES = "/restapi/devices/{did}/abilities"  # GET 设备能力(电量/在线/RSSI等)
 PATH_LOCK_USERS = "/api/locks/{did}/users"              # GET 门锁用户列表
+PATH_LOCK_USER_ALIAS = "/api/locks/{did}/users/{user_type}/{number}/alias"  # PUT 修改用户别名
 
 # 远程开锁 MFA token（同账号安全密码校验，用于 WebSocket Ctrl 指令 secureToken）
 # POST https://h5.kiwik.cn/restapi/users/{user_id}/mfa/tokens
@@ -68,10 +70,22 @@ UNLOCK_METHODS_LEGACY: dict[int, str] = {
     1: "指纹",
     2: "密码",
     3: "刷卡",
+    4: "钥匙",
     5: "远程开锁",
     6: "人脸",
     7: "掌纹",
+    8: "指静脉",
     9: "临时密码",
+}
+# 数字开锁方式 -> 云端用户类型枚举（用于反查用户别名）
+LEGACY_TO_USER_TYPE: dict[int, str] = {
+    1: "FINGERPRINT",
+    2: "PASSWORD",
+    3: "CARD",
+    6: "FACE",
+    7: "PALMPRINT",
+    8: "FINGER_VEIN",
+    9: "PASSWORD",
 }
 
 # WS 事件名（抓包实证：事件接口 name 字段）

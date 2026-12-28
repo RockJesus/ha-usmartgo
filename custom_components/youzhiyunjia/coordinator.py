@@ -1,8 +1,11 @@
-"""数据协调器：设备列表轮询 + WebSocket 事件驱动 + REST 事件兜底。"""
+"""数据协调器：设备列表/用户/能力轮询 + WebSocket 事件驱动 + REST 事件兜底。"""
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import logging
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -13,8 +16,16 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
 )
 
-from .client import KiwikClient
-from .const import DOMAIN
+from .client import KiwikClient, KiwikCommandError, build_unlock_data
+from .const import CONF_UNLOCK_PASSWORD, CONF_USER_ID, DOMAIN
+from .util import (
+    event_is_lock,
+    event_is_unlock,
+    event_label,
+    event_summary,
+    event_type_for,
+    parse_timestamp,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -24,14 +35,37 @@ _DEDUP_LIMIT = 64
 
 def _event_time(event: dict[str, Any]) -> datetime:
     """解析事件时间用于排序；无法解析时排在最前。"""
-    raw = event.get("created_at")
-    if isinstance(raw, str) and raw:
-        try:
-            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-        except ValueError:
-            pass
-    return datetime.fromtimestamp(0, tz=timezone.utc)
+    parsed = parse_timestamp(event.get("created_at"))
+    return parsed or datetime.fromtimestamp(0, tz=timezone.utc)
+
+
+def _event_key(event: dict[str, Any] | None) -> tuple:
+    if not isinstance(event, dict):
+        return ()
+    return (
+        event.get("name"),
+        event.get("level"),
+        event.get("created_at"),
+        json.dumps(
+            event.get("data") or {}, sort_keys=True, ensure_ascii=False, default=str
+        ),
+    )
+
+
+def _parse_ability_list(raw: Any) -> dict[Any, Any]:
+    """把 [{type,value,updated_at}] 转为 {type: value}。"""
+    if not isinstance(raw, list):
+        return {}
+    result: dict[Any, Any] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        key = item.get("type")
+        if isinstance(key, str) and key.isdigit():
+            key = int(key)
+        if key is not None:
+            result[key] = item.get("value")
+    return result
 
 
 class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -45,8 +79,12 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         super().__init__(hass, _LOGGER, name=DOMAIN, update_interval=update_interval)
         self.entry = entry
         self.client = client
-        self._seen: set[tuple] = set()
+        self._seen_order: deque[tuple] = deque()
+        self._seen_set: set[tuple] = set()
         self._ws_task: asyncio.Task | None = None
+        # 远程开锁密码输入实体（由 text 平台注册，按钮/服务共用）
+        self.password_inputs: dict[str, Any] = {}
+        self._unlock_lock = asyncio.Lock()
 
     # ------------------------------------------------------------- 初始化
 
@@ -74,12 +112,13 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # ------------------------------------------------------------- 数据
 
     async def _async_update_data(self) -> dict[str, Any]:
-        """登录 + 拉设备列表 + 锁用户 + 最近事件（兜底）。"""
+        """登录 + 拉设备列表 + 用户 + 设备能力 + 最近事件（兜底）。"""
         try:
             await self.client.async_login()
             devices = await self.client.async_get_devices()
         except Exception as err:  # noqa: BLE001
             raise UpdateFailed(f"获取设备失败: {err}") from err
+
         master_uid = ""
         try:
             user = await self.client.async_get_user()
@@ -87,31 +126,87 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except Exception:  # noqa: BLE001
             master_uid = str(self.client._user_id or "")
 
-        devices_map = {d.get("did"): d for d in devices if d.get("did")}
+        devices_map = {
+            d.get("did"): d for d in devices if isinstance(d, dict) and d.get("did")
+        }
+        old_data = self.data or {}
+        old_states = old_data.get("states", {}) if isinstance(old_data, dict) else {}
+
         states: dict[str, dict[str, Any]] = {}
         users: dict[str, list[dict[str, Any]]] = {}
-        for did, device in devices_map.items():
-            if device.get("type") == "LOCK":
-                try:
-                    users[did] = await self.client.async_get_lock_users(did)
-                except Exception:  # noqa: BLE001
-                    users[did] = []
-            states[did] = self._merge_state(did, device, users.get(did, []))
+        abilities: dict[str, dict[Any, Any]] = {}
 
-        # REST 事件兜底：WS 断线期间也能恢复状态（首次刷新同样生效）
-        for did, state in states.items():
-            try:
-                events = await self.client.async_get_events(did, per_page=15)
-            except Exception:  # noqa: BLE001
-                continue
-            # 按时间从旧到新合并，保证最后留下的是最新事件（接口顺序不保证）
-            for event in sorted(events, key=_event_time):
+        for did, device in devices_map.items():
+            is_lock = device.get("type") == "LOCK"
+            lock_users: list[dict[str, Any]] = []
+            ability_map: dict[Any, Any] = {}
+            events_raw: list[dict[str, Any]] = []
+
+            if is_lock:
+                results = await asyncio.gather(
+                    self.client.async_get_lock_users(did),
+                    self.client.async_get_device_abilities(did),
+                    self.client.async_get_events(did, per_page=20),
+                    return_exceptions=True,
+                )
+                if isinstance(results[0], list):
+                    lock_users = [u for u in results[0] if isinstance(u, dict)]
+                if isinstance(results[1], list):
+                    ability_map = _parse_ability_list(results[1])
+                if isinstance(results[2], list):
+                    events_raw = [e for e in results[2] if isinstance(e, dict)]
+            else:
+                try:
+                    events_raw = await self.client.async_get_events(did, per_page=20)
+                except Exception:  # noqa: BLE001
+                    events_raw = []
+
+            users[did] = lock_users
+            abilities[did] = ability_map
+
+            state = self._merge_state(did, device, lock_users)
+            normalized: list[dict[str, Any]] = []
+            seen_local: set[tuple] = set()
+            for raw_event in sorted(events_raw, key=_event_time):
+                event = self._normalize_event(raw_event)
+                if not event.get("name"):
+                    continue
+                key = _event_key(event)
+                if key in seen_local:
+                    continue
+                seen_local.add(key)
+                normalized.append(event)
                 self._apply_event(state, event)
+            # 最新在前，保留最近 10 条供传感器属性展示
+            state["history"] = list(reversed(normalized[-10:]))
+
+            # 云端尚无新事件时，保留上次本地开锁确认的乐观状态
+            old_state = old_states.get(did) if isinstance(old_states, dict) else None
+            if not normalized and isinstance(old_state, dict) and old_state.get("optimistic"):
+                state["state"] = old_state.get("state")
+                state["optimistic"] = True
+                state["last_command_at"] = old_state.get("last_command_at")
+                state["last_command"] = old_state.get("last_command")
+
+            states[did] = state
+
+        # REST 兜底轮询发现新事件时，也触发总线事件（首次刷新不触发，避免刷历史）
+        if old_states:
+            for did, state in states.items():
+                new_last = state.get("last_event")
+                old_last = (
+                    old_states.get(did, {}).get("last_event")
+                    if isinstance(old_states.get(did), dict)
+                    else None
+                )
+                if new_last and _event_key(new_last) != _event_key(old_last):
+                    self._fire_bus_event(did, devices_map.get(did, {}), new_last)
 
         return {
             "devices": devices_map,
             "states": states,
             "users": users,
+            "abilities": abilities,
             "uid": master_uid,
         }
 
@@ -126,44 +221,164 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "type": device.get("type"),
             "name": device.get("name") or "",
             "state": None,  # locked / unlocked / None(未知)
+            "optimistic": False,
+            "last_command_at": None,
+            "last_command": None,
             "last_event": None,
+            "history": [],
             "users": users,
         }
 
     @staticmethod
+    def _normalize_event(event: dict[str, Any]) -> dict[str, Any]:
+        data = event.get("data")
+        return {
+            "id": event.get("id") or event.get("event_id"),
+            "name": event.get("name") or event.get("event"),
+            "level": event.get("level"),
+            "created_at": event.get("created_at"),
+            "data": data if isinstance(data, dict) else {},
+        }
+
+    @staticmethod
     def _apply_event(state: dict[str, Any], event: dict[str, Any]) -> None:
-        """把一条事件合并进单个设备状态（无去重，供初始轮询使用）。"""
+        """把一条事件合并进单个设备状态。"""
         name = event.get("name")
-        state["state"] = {
-            "UNLOCKED": "unlocked",
-            "LOCK_INDOOR_BUTTON_UNLOCK": "unlocked",
-            "LOCKED": "locked",
-        }.get(name, state["state"])
+        level = event.get("level")
+        if event_is_unlock(name, level):
+            state["state"] = "unlocked"
+            state["optimistic"] = False
+        elif event_is_lock(name):
+            state["state"] = "locked"
+            state["optimistic"] = False
         if name:
             state["last_event"] = {
                 "name": name,
+                "level": level,
                 "data": event.get("data") or {},
                 "created_at": event.get("created_at"),
             }
 
+    def _fire_bus_event(
+        self, did: str, device: dict[str, Any], event: dict[str, Any]
+    ) -> None:
+        """在 HA 总线上触发统一事件，方便自动化/通知使用。"""
+        users = (self.data or {}).get("users", {}).get(did, [])
+        summary = event_summary(event, users)
+        payload = {
+            "device_id": did,
+            "device_name": device.get("name") or f"门锁 {did}",
+            **summary,
+            "data": event.get("data") or {},
+        }
+        self.hass.bus.async_fire(f"{DOMAIN}_event", payload)
+        if summary.get("event_type") == "doorbell":
+            self.hass.bus.async_fire(f"{DOMAIN}_doorbell", payload)
+
+    # ------------------------------------------------------------- 远程开锁
+
+    @staticmethod
+    def _parse_ctrl_response(response: dict[str, Any]) -> dict[str, Any]:
+        """解析 CtrlResponse.payload.data：前 2 字节命令码，后 2 字节状态码。"""
+        payload = response.get("payload") if isinstance(response, dict) else {}
+        raw = payload.get("data") if isinstance(payload, dict) else None
+        result: dict[str, Any] = {"command": None, "status": None, "raw": raw}
+        if isinstance(raw, str) and raw:
+            try:
+                padded = raw + "=" * (-len(raw) % 4)
+                decoded = base64.urlsafe_b64decode(padded)
+            except Exception:  # noqa: BLE001
+                return result
+            if len(decoded) >= 2:
+                result["command"] = int.from_bytes(decoded[:2], "big")
+            if len(decoded) >= 4:
+                result["status"] = int.from_bytes(decoded[2:4], "big")
+        return result
+
+    async def async_remote_unlock(
+        self, did: str, password: str | None = None
+    ) -> dict[str, Any]:
+        """按官方 H5 协议执行远程开锁，成功后乐观更新门锁状态。"""
+        async with self._unlock_lock:
+            return await self._async_remote_unlock(did, password)
+
+    async def _async_remote_unlock(
+        self, did: str, password: str | None = None
+    ) -> dict[str, Any]:
+        entry = self.entry
+        pwd = str(
+            password
+            or entry.options.get(CONF_UNLOCK_PASSWORD)
+            or entry.data.get(CONF_UNLOCK_PASSWORD)
+            or ""
+        ).strip()
+        if not pwd:
+            raise KiwikCommandError(
+                "未配置远程开锁密码：请到 设置 → 设备与服务 → 优智云家 UZEEK → 配置 "
+                "填写 App 里的 6 位安全密码，或在「远程开锁密码」实体中临时输入"
+            )
+        device = (self.data or {}).get("devices", {}).get(did, {})
+        pk = str(device.get("pk") or "")
+        uid = str(
+            (self.data or {}).get("uid")
+            or entry.data.get(CONF_USER_ID)
+            or ""
+        )
+        unlock_data = build_unlock_data(pk, uid, True)
+        if not unlock_data:
+            raise KiwikCommandError("设备信息缺少 pk 或用户 ID，无法生成开锁指令")
+        secure_token = await self.client.async_get_access_token(pwd)
+        response = await self.client.async_send_ctrl(did, unlock_data, secure_token)
+        info = self._parse_ctrl_response(response)
+        if info.get("status") not in (0, None):
+            raise KiwikCommandError(
+                f"门锁拒绝了开锁指令（错误码 {info.get('status')}）"
+            )
+        # 门锁已回执成功，乐观更新状态；后续真实事件会覆盖
+        state = (self.data or {}).get("states", {}).get(did)
+        if isinstance(state, dict):
+            state["state"] = "unlocked"
+            state["optimistic"] = True
+            state["last_command"] = "unlock"
+            state["last_command_at"] = datetime.now(timezone.utc).isoformat()
+            self.async_set_updated_data(self.data)
+        return info
+
     # ------------------------------------------------------------- 事件
+
+    def _add_seen(self, key: tuple) -> bool:
+        """记录已处理事件，返回 True 表示首次出现。"""
+        if key in self._seen_set:
+            return False
+        self._seen_set.add(key)
+        self._seen_order.append(key)
+        while len(self._seen_order) > _DEDUP_LIMIT:
+            old = self._seen_order.popleft()
+            self._seen_set.discard(old)
+        return True
 
     async def _async_on_event(self, event: dict[str, Any]) -> None:
         """处理一条实时设备事件（WS 推送），带去重。"""
         did = event.get("device_id") or event.get("did")
-        name = event.get("name")
+        name = event.get("name") or event.get("event")
         created = event.get("created_at")
         if not did or not name:
             return
-        key = (str(did), str(name), str(created))
-        if key in self._seen:
+        did = str(did)
+        key = (did, str(name), str(created))
+        if not self._add_seen(key):
             return
-        self._seen.add(key)
-        while len(self._seen) > _DEDUP_LIMIT:
-            self._seen.pop()
 
+        normalized = self._normalize_event({**event, "did": did})
         if self.data and did in self.data.get("states", {}):
-            self._apply_event(self.data["states"][did], event)
+            state = self.data["states"][did]
+            self._apply_event(state, normalized)
+            history = state.setdefault("history", [])
+            history.insert(0, normalized)
+            del history[10:]
             self.async_set_updated_data(self.data)
+            self._fire_bus_event(did, self.data.get("devices", {}).get(did, {}), normalized)
         else:
-            _LOGGER.debug("收到未知设备 %s 的事件 %s（稍后设备列表刷新后再处理）", did, name)
+            _LOGGER.debug(
+                "收到未知设备 %s 的事件 %s（稍后设备列表刷新后再处理）", did, name
+            )

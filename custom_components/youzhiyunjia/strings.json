@@ -21,7 +21,8 @@
     "error": {
       "invalid_auth": "认证失败，请检查账号与密码；若仍失败，可尝试在配置时填写抓包得到的客户端 ID",
       "cannot_connect": "无法连接服务器，请检查网络",
-      "unknown": "未知错误"
+      "unknown": "未知错误",
+      "invalid_unlock_password": "远程开锁密码应为 6 位数字"
     },
     "abort": {
       "already_configured": "该客户端 ID 已配置"
@@ -31,30 +32,84 @@
     "step": {
       "init": {
         "title": "优智云家选项",
-        "description": "远程开锁：先在上方填写 App 里设置的 6 位安全密码（远程开锁密码），开锁指令会本地生成并通过 WebSocket 发送，无需抓包。",
+        "description": "远程开锁：填写 App 里设置的 6 位安全密码（远程开锁密码），开锁指令会本地生成并通过 WebSocket 发送；也可以留空，改用「远程开锁密码」文本实体临时输入。",
         "data": {
           "ws_url": "WebSocket 地址（默认 wss://wsapi.kiwiot.com）",
           "unlock_password": "远程开锁密码（App 安全密码，6 位）",
           "poll_interval": "轮询间隔（秒）"
         }
       }
+    },
+    "error": {
+      "invalid_unlock_password": "远程开锁密码应为 6 位数字"
     }
   },
   "services": {
     "remote_unlock": {
       "name": "远程开锁",
-      "description": "对指定门锁执行远程开锁（需先在集成选项中填写 6 位远程开锁密码）"
+      "description": "对指定门锁执行远程开锁（使用集成选项中配置的 6 位安全密码，或先用「远程开锁密码」文本实体临时输入）"
     }
   },
   "entity": {
     "sensor": {
       "user_count": {
         "name": "门锁用户数"
+      },
+      "last_event": {
+        "name": "最近事件"
+      },
+      "last_event_time": {
+        "name": "最近事件时间"
+      },
+      "battery": {
+        "name": "电池电量"
+      },
+      "battery_2": {
+        "name": "备用电池电量"
+      },
+      "signal_strength": {
+        "name": "信号强度"
+      }
+    },
+    "binary_sensor": {
+      "online": {
+        "name": "在线"
+      }
+    },
+    "camera": {
+      "last_snapshot": {
+        "name": "最近抓拍"
+      }
+    },
+    "text": {
+      "unlock_password_input": {
+        "name": "远程开锁密码"
+      },
+      "user_alias": {
+        "name": "{type} #{number} 别名"
+      }
+    },
+    "button": {
+      "remote_unlock": {
+        "name": "一键远程开锁"
+      },
+      "confirm_unlock": {
+        "name": "确认开锁"
+      },
+      "refresh": {
+        "name": "刷新设备数据"
       }
     },
     "lock": {
       "lock": {
-        "name": "门锁"
+        "name": "门锁",
+        "state": {
+          "jammed": "卡住",
+          "locked": "已上锁",
+          "unlocking": "开锁中",
+          "unlocked": "已开锁",
+          "locking": "上锁中"
+        }
       }
     },
     "event": {
@@ -63,8 +118,21 @@
         "state": {
           "unlocked": "开锁",
           "locked": "上锁",
-          "remote_unlock_request": "门铃 / 远程开锁请求",
-          "unlock_failed": "开锁失败"
+          "remote_unlock": "远程开锁",
+          "doorbell": "门铃呼叫",
+          "human_detected": "有人活动",
+          "user_added": "添加用户",
+          "user_removed": "删除用户",
+          "low_battery": "低电量",
+          "unlock_failed": "开锁失败",
+          "locked_out": "尝试过多已冻结",
+          "alert": "门锁告警",
+          "door_ajar": "门未关好",
+          "fire_alarm": "火警/烟雾/高温",
+          "emergency": "紧急求助",
+          "child_lock": "童锁",
+          "key_event": "钥匙事件",
+          "other": "其他事件"
         }
       }
     }

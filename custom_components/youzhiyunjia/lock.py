@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 
-from homeassistant.components.lock import LockEntity
+from homeassistant.components.lock import LockEntity, LockEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -62,6 +62,7 @@ def _method_label(value) -> str | None:
 class KiwikLock(CoordinatorEntity, LockEntity):
     _attr_has_entity_name = True
     _attr_translation_key = "lock"
+    _attr_supported_features = LockEntityFeature.OPEN
 
     def __init__(
         self,

@@ -1,0 +1,4 @@
+remote_unlock:
+  name: 远程开锁
+  description: 对指定门锁执行远程开锁（需先在集成选项中填写 6 位远程开锁密码）
+  fields: {}

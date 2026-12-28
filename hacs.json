@@ -1,0 +1,9 @@
+{
+  "name": "优智云家 UZEEK",
+  "content_in_root": false,
+  "render_readme": true,
+  "country": "CN",
+  "homeassistant": "2024.6.0",
+  "zip_release": true,
+  "filename": "youzhiyunjia.zip"
+}

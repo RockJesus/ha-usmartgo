@@ -1,0 +1,72 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "优智云家 UZEEK",
+        "description": "用户名密码登录：只需手机号/账号与登录密码，client_id 与 user_id 会自动获取。仅支持你自己的账号。",
+        "data": {
+          "username": "手机号 / 账号",
+          "password": "登录密码"
+        }
+      },
+      "reauth": {
+        "title": "重新认证",
+        "description": "凭据已失效，请重新输入密码。",
+        "data": {
+          "password": "登录密码",
+          "unlock_password": "远程开锁密码（可选）"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "认证失败，请检查账号与密码；若仍失败，可尝试在配置时填写抓包得到的客户端 ID",
+      "cannot_connect": "无法连接服务器，请检查网络",
+      "unknown": "未知错误"
+    },
+    "abort": {
+      "already_configured": "该客户端 ID 已配置"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "优智云家选项",
+        "description": "远程开锁：先在上方填写 App 里设置的 6 位安全密码（远程开锁密码），开锁指令会本地生成并通过 WebSocket 发送，无需抓包。",
+        "data": {
+          "ws_url": "WebSocket 地址（默认 wss://wsapi.kiwiot.com）",
+          "unlock_password": "远程开锁密码（App 安全密码，6 位）",
+          "poll_interval": "轮询间隔（秒）"
+        }
+      }
+    }
+  },
+  "services": {
+    "remote_unlock": {
+      "name": "远程开锁",
+      "description": "对指定门锁执行远程开锁（需先在集成选项中填写 6 位远程开锁密码）"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "user_count": {
+        "name": "门锁用户数"
+      }
+    },
+    "lock": {
+      "lock": {
+        "name": "门锁"
+      }
+    },
+    "event": {
+      "lock_event": {
+        "name": "门锁事件",
+        "state": {
+          "unlocked": "开锁",
+          "locked": "上锁",
+          "remote_unlock_request": "门铃 / 远程开锁请求",
+          "unlock_failed": "开锁失败"
+        }
+      }
+    }
+  }
+}

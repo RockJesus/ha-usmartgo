@@ -1,14 +1,18 @@
 {
   "domain": "youzhiyunjia",
   "name": "优智云家 UZEEK",
-  "version": "1.0.0",
+  "codeowners": [
+    "@RockJesus"
+  ],
   "config_flow": true,
-  "integration_type": "hub",
-  "iot_class": "cloud_polling",
-  "codeowners": ["@RockJesus"],
-  "requirements": [],
   "dependencies": [],
   "documentation": "https://github.com/RockJesus/ha-youzhiyunjia",
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/RockJesus/ha-youzhiyunjia/issues",
-  "loggers": ["custom_components.youzhiyunjia"]
+  "loggers": [
+    "custom_components.youzhiyunjia"
+  ],
+  "requirements": [],
+  "version": "1.0.1"
 }

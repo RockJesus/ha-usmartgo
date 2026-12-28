@@ -4,9 +4,9 @@
   <img src="./custom_components/youzhiyunjia/brand/icon.png" alt="优智云家 UZEEK" width="128"/>
 </p>
 
-[![HACS Action](https://github.com/RockJesus/ha-youzhiyunjia/actions/workflows/hacs.yaml/badge.svg)](https://github.com/RockJesus/ha-youzhiyunjia/actions/workflows/hacs.yaml)
-[![hassfest](https://github.com/RockJesus/ha-youzhiyunjia/actions/workflows/hassfest.yaml/badge.svg)](https://github.com/RockJesus/ha-youzhiyunjia/actions/workflows/hassfest.yaml)
-[![GitHub Release](https://img.shields.io/github/v/release/RockJesus/ha-youzhiyunjia?logo=github)](https://github.com/RockJesus/ha-youzhiyunjia/releases)
+[![HACS Action](https://github.com/RockJesus/ha-usmartgo/actions/workflows/hacs.yaml/badge.svg)](https://github.com/RockJesus/ha-usmartgo/actions/workflows/hacs.yaml)
+[![hassfest](https://github.com/RockJesus/ha-usmartgo/actions/workflows/hassfest.yaml/badge.svg)](https://github.com/RockJesus/ha-usmartgo/actions/workflows/hassfest.yaml)
+[![GitHub Release](https://img.shields.io/github/v/release/RockJesus/ha-usmartgo?logo=github)](https://github.com/RockJesus/ha-usmartgo/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 把**优智云家 / UZEEK（Kiwik）智能门锁**接入 Home Assistant：账号密码登录，自动发现账号下的家庭组和门锁，实时显示开关锁事件，支持远程开锁。
@@ -25,13 +25,13 @@
 
 ### HACS（推荐）
 
-1. HACS → 集成 → 右上角「自定义存储库」→ 添加本仓库地址 `https://github.com/RockJesus/ha-youzhiyunjia`，类别选「集成」。
+1. HACS → 集成 → 右上角「自定义存储库」→ 添加本仓库地址 `https://github.com/RockJesus/ha-usmartgo`，类别选「集成」。
 2. 在 HACS 中搜索「优智云家 UZEEK」下载安装并重启 Home Assistant。
 3. 设置 → 设备与服务 → 添加集成 → 搜索「优智云家 UZEEK」。
 
 ### 手动安装
 
-1. 下载 [最新 Release](https://github.com/RockJesus/ha-youzhiyunjia/releases) 中的 `youzhiyunjia.zip`，解压到 `custom_components/youzhiyunjia/`。
+1. 下载 [最新 Release](https://github.com/RockJesus/ha-usmartgo/releases) 中的 `youzhiyunjia.zip`，解压到 `custom_components/youzhiyunjia/`。
 2. 重启 Home Assistant 后，在 设置 → 设备与服务 中添加集成「优智云家 UZEEK」。
 
 ## 配置

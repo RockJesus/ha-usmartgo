@@ -6,13 +6,13 @@
   ],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/RockJesus/ha-youzhiyunjia",
+  "documentation": "https://github.com/RockJesus/ha-usmartgo",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/RockJesus/ha-youzhiyunjia/issues",
+  "issue_tracker": "https://github.com/RockJesus/ha-usmartgo/issues",
   "loggers": [
     "custom_components.youzhiyunjia"
   ],
   "requirements": [],
-  "version": "1.0.1"
+  "version": "1.0.2"
 }

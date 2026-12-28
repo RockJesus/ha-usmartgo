@@ -29,6 +29,7 @@ async def async_setup_entry(
     entities: list = [
         KiwikUnlockPasswordText(coordinator, did) for did in dids
     ]
+    async_add_entities(entities)
     added: set[tuple] = set()
 
     def _add_user_entities() -> None:

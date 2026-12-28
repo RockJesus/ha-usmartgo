@@ -16,7 +16,7 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
 )
 
-from .client import KiwikClient, KiwikCommandError, build_unlock_data
+from .client import KiwikClient, KiwikCommandError, KiwikConnectionError, build_unlock_data
 from .const import CONF_UNLOCK_PASSWORD, CONF_USER_ID, DOMAIN
 from .util import (
     event_is_lock,
@@ -113,11 +113,24 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """登录 + 拉设备列表 + 用户 + 设备能力 + 最近事件（兜底）。"""
-        try:
-            await self.client.async_login()
-            devices = await self.client.async_get_devices()
-        except Exception as err:  # noqa: BLE001
-            raise UpdateFailed(f"获取设备失败: {err}") from err
+        devices = None
+        last_err: Exception | None = None
+        for attempt in range(2):
+            try:
+                await self.client.async_login()
+                devices = await self.client.async_get_devices()
+                break
+            except (KiwikConnectionError, asyncio.TimeoutError) as err:
+                last_err = err
+                if attempt == 0:
+                    _LOGGER.debug("拉取设备超时，1.5 秒后重试: %s", err)
+                    await asyncio.sleep(1.5)
+                    continue
+                raise UpdateFailed(f"获取设备失败: {err}") from err
+            except Exception as err:  # noqa: BLE001
+                raise UpdateFailed(f"获取设备失败: {err}") from err
+        if devices is None:
+            raise UpdateFailed(f"获取设备失败: {last_err}")
 
         master_uid = ""
         try:
@@ -342,6 +355,10 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             state["last_command"] = "unlock"
             state["last_command_at"] = datetime.now(timezone.utc).isoformat()
             self.async_set_updated_data(self.data)
+        # 任意方式开锁成功后清空临时输入框，避免明文密码长期留在实体状态里
+        password_input = self.password_inputs.get(did)
+        if password_input is not None:
+            password_input.clear()
         return info
 
     # ------------------------------------------------------------- 事件

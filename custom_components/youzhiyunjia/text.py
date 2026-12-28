@@ -91,7 +91,7 @@ class KiwikUnlockPasswordText(CoordinatorEntity, TextEntity):
     async def async_set_value(self, value: str) -> None:
         value = (value or "").strip()
         if value and not (value.isdigit() and len(value) == 6):
-            raise ValueError("远程开锁密码应为 6 位数字")
+            raise HomeAssistantError("远程开锁密码应为 6 位数字")
         self._value = value
         self.async_write_ha_state()
 
@@ -162,9 +162,9 @@ class KiwikUserAliasText(CoordinatorEntity, TextEntity):
     async def async_set_value(self, value: str) -> None:
         alias = (value or "").strip()
         if not alias:
-            raise ValueError("用户别名不能为空")
+            raise HomeAssistantError("用户别名不能为空")
         if len(alias) > 16:
-            raise ValueError("用户别名不能超过 16 个字符")
+            raise HomeAssistantError("用户别名不能超过 16 个字符")
         try:
             await self.coordinator.client.async_update_lock_user_alias(
                 self._did, self._user_type, self._number, alias

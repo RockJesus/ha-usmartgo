@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import logging
+import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -85,6 +86,7 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # 远程开锁密码输入实体（由 text 平台注册，按钮/服务共用）
         self.password_inputs: dict[str, Any] = {}
         self._unlock_lock = asyncio.Lock()
+        self._last_stale_log = 0.0
 
     # ------------------------------------------------------------- 初始化
 
@@ -111,8 +113,24 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     # ------------------------------------------------------------- 数据
 
+    def _log_stale(self, err: Exception) -> None:
+        """云端请求失败但有缓存可用时，限频记录警告，避免每分钟刷 ERROR。"""
+        now = time.monotonic()
+        if now - self._last_stale_log >= 300:
+            self._last_stale_log = now
+            _LOGGER.warning("云端请求失败，暂用上次缓存数据继续运行: %s", err)
+        else:
+            _LOGGER.debug("云端请求仍失败，继续使用缓存数据: %s", err)
+
     async def _async_update_data(self) -> dict[str, Any]:
         """登录 + 拉设备列表 + 用户 + 设备能力 + 最近事件（兜底）。"""
+        old_data = self.data or {}
+        old_states = old_data.get("states", {}) if isinstance(old_data, dict) else {}
+        old_users = old_data.get("users", {}) if isinstance(old_data, dict) else {}
+        old_abilities = (
+            old_data.get("abilities", {}) if isinstance(old_data, dict) else {}
+        )
+
         devices = None
         last_err: Exception | None = None
         for attempt in range(2):
@@ -126,24 +144,29 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     _LOGGER.debug("拉取设备超时，1.5 秒后重试: %s", err)
                     await asyncio.sleep(1.5)
                     continue
-                raise UpdateFailed(f"获取设备失败: {err}") from err
             except Exception as err:  # noqa: BLE001
-                raise UpdateFailed(f"获取设备失败: {err}") from err
+                last_err = err
+                break
         if devices is None:
-            raise UpdateFailed(f"获取设备失败: {last_err}")
+            # 已有缓存数据时降级返回旧数据（不把实体置为不可用，也不写 ERROR）
+            if isinstance(old_data, dict) and old_data.get("devices"):
+                self._log_stale(last_err or KiwikConnectionError("未知错误"))
+                stale = dict(old_data)
+                stale["stale"] = True
+                stale["last_error"] = str(last_err)
+                return stale
+            raise UpdateFailed(f"获取设备失败: {last_err}") from last_err
 
         master_uid = ""
         try:
             user = await self.client.async_get_user()
             master_uid = str(user.get("uid") or "")
         except Exception:  # noqa: BLE001
-            master_uid = str(self.client._user_id or "")
+            master_uid = str((old_data or {}).get("uid") or self.client._user_id or "")
 
         devices_map = {
             d.get("did"): d for d in devices if isinstance(d, dict) and d.get("did")
         }
-        old_data = self.data or {}
-        old_states = old_data.get("states", {}) if isinstance(old_data, dict) else {}
 
         states: dict[str, dict[str, Any]] = {}
         users: dict[str, list[dict[str, Any]]] = {}
@@ -151,9 +174,11 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         for did, device in devices_map.items():
             is_lock = device.get("type") == "LOCK"
+            old_state = old_states.get(did) if isinstance(old_states, dict) else None
             lock_users: list[dict[str, Any]] = []
             ability_map: dict[Any, Any] = {}
             events_raw: list[dict[str, Any]] = []
+            events_ok = True
 
             if is_lock:
                 results = await asyncio.gather(
@@ -164,20 +189,45 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
                 if isinstance(results[0], list):
                     lock_users = [u for u in results[0] if isinstance(u, dict)]
+                else:
+                    prev_users = old_users.get(did, []) if isinstance(old_users, dict) else []
+                    lock_users = prev_users if isinstance(prev_users, list) else []
                 if isinstance(results[1], list):
                     ability_map = _parse_ability_list(results[1])
+                else:
+                    prev_abilities = (
+                        old_abilities.get(did, {}) if isinstance(old_abilities, dict) else {}
+                    )
+                    ability_map = prev_abilities if isinstance(prev_abilities, dict) else {}
                 if isinstance(results[2], list):
                     events_raw = [e for e in results[2] if isinstance(e, dict)]
+                else:
+                    events_ok = False
             else:
                 try:
                     events_raw = await self.client.async_get_events(did, per_page=20)
                 except Exception:  # noqa: BLE001
-                    events_raw = []
+                    events_ok = False
 
             users[did] = lock_users
             abilities[did] = ability_map
 
             state = self._merge_state(did, device, lock_users)
+
+            # 单设备请求失败时沿用该设备上次状态/历史，避免被清空或误判为未知
+            if not events_ok and isinstance(old_state, dict):
+                for key in (
+                    "state",
+                    "optimistic",
+                    "last_command_at",
+                    "last_command",
+                    "last_event",
+                    "history",
+                ):
+                    state[key] = old_state.get(key)
+                states[did] = state
+                continue
+
             normalized: list[dict[str, Any]] = []
             seen_local: set[tuple] = set()
             for raw_event in sorted(events_raw, key=_event_time):
@@ -194,7 +244,6 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             state["history"] = list(reversed(normalized[-10:]))
 
             # 云端尚无新事件时，保留上次本地开锁确认的乐观状态
-            old_state = old_states.get(did) if isinstance(old_states, dict) else None
             if not normalized and isinstance(old_state, dict) and old_state.get("optimistic"):
                 state["state"] = old_state.get("state")
                 state["optimistic"] = True
@@ -221,6 +270,7 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "users": users,
             "abilities": abilities,
             "uid": master_uid,
+            "stale": False,
         }
 
     @staticmethod

@@ -592,27 +592,48 @@ class KiwikClient:
             "auth_type": "secure_password",
             "credential": credential or self._password,
         }
-        try:
-            async with self._session.post(url, headers=headers, json=payload, timeout=_TIMEOUT) as resp:
-                text = await resp.text()
-        except asyncio.TimeoutError as err:
-            raise KiwikConnectionError("获取开锁凭证超时") from err
-        except aiohttp.ClientError as err:
-            raise KiwikConnectionError(f"获取开锁凭证失败: {err}") from err
+        text = ""
+        status = 0
+        last_err: Exception | None = None
+        # HA 主机网络偶发超时，MFA 取凭证最多重试一次（只取令牌，不会重复开锁）
+        for attempt in range(2):
+            try:
+                async with self._session.post(
+                    url, headers=headers, json=payload, timeout=_TIMEOUT
+                ) as resp:
+                    status = resp.status
+                    text = await resp.text()
+                break
+            except asyncio.TimeoutError as err:
+                last_err = err
+                if attempt == 0:
+                    _LOGGER.debug("获取开锁凭证超时，1.5 秒后重试")
+                    await asyncio.sleep(1.5)
+                    continue
+                raise KiwikConnectionError("获取开锁凭证超时") from err
+            except aiohttp.ClientError as err:
+                last_err = err
+                if attempt == 0:
+                    _LOGGER.debug("获取开锁凭证网络错误，1.5 秒后重试: %s", err)
+                    await asyncio.sleep(1.5)
+                    continue
+                raise KiwikConnectionError(f"获取开锁凭证失败: {err}") from err
+        if last_err is not None and not text:
+            raise KiwikConnectionError(f"获取开锁凭证失败: {last_err}")
         try:
             data = json.loads(text)
         except json.JSONDecodeError:
             data = None
         token = data.get("access_token") if isinstance(data, dict) else None
-        if resp.status >= 400 or not token:
+        if status >= 400 or not token:
             message = data.get("message") if isinstance(data, dict) else None
-            if resp.status in (401, 403):
+            if status in (401, 403):
                 raise KiwikAuthError(
-                    f"远程开锁密码校验失败（HTTP {resp.status}）"
+                    f"远程开锁密码校验失败（HTTP {status}）"
                     + (f"：{message}" if message else "")
                 )
             raise KiwikCommandError(
-                f"获取开锁凭证失败（HTTP {resp.status}）"
+                f"获取开锁凭证失败（HTTP {status}）"
                 + (f"：{message}" if message else "")
             )
         return token

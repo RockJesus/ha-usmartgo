@@ -32,11 +32,12 @@
     "step": {
       "init": {
         "title": "优智云家选项",
-        "description": "远程开锁：填写 App 里设置的 6 位安全密码（远程开锁密码），开锁指令会本地生成并通过 WebSocket 发送；也可以留空，改用「远程开锁密码」文本实体临时输入。",
+        "description": "远程开锁：填写 App 里设置的 6 位安全密码（远程开锁密码）。部分门锁需要先在门锁上按门铃或 3# 发起远程开锁请求，1 分钟内再确认开锁；也可开启“收到请求后自动同意”，门铃请求一到由集成自动用安全密码开锁。",
         "data": {
           "ws_url": "WebSocket 地址（默认 wss://wsapi.kiwiot.com）",
           "unlock_password": "远程开锁密码（App 安全密码，6 位）",
-          "poll_interval": "轮询间隔（秒）"
+          "poll_interval": "轮询间隔（秒）",
+          "auto_unlock_on_request": "收到门锁远程开锁请求后自动开锁（可选）"
         }
       }
     },

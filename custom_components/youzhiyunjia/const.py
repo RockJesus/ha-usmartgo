@@ -41,6 +41,7 @@ CONF_WS_URL = "ws_url"
 CONF_UNLOCK_PASSWORD = "unlock_password"
 CONF_POLL_INTERVAL = "poll_interval"
 CONF_CTRL_DATA = "ctrl_data"
+CONF_AUTO_UNLOCK = "auto_unlock_on_request"
 
 # ------------------------------------------------------------------ 默认值
 DEFAULT_WS_URL = KIWIK_WS

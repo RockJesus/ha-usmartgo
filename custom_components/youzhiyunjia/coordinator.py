@@ -18,7 +18,12 @@ from homeassistant.helpers.update_coordinator import (
 )
 
 from .client import KiwikClient, KiwikCommandError, KiwikConnectionError, build_unlock_data
-from .const import CONF_UNLOCK_PASSWORD, CONF_USER_ID, DOMAIN
+from .const import (
+    CONF_AUTO_UNLOCK,
+    CONF_UNLOCK_PASSWORD,
+    CONF_USER_ID,
+    DOMAIN,
+)
 from .util import (
     event_is_lock,
     event_is_unlock,
@@ -240,6 +245,8 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 seen_local.add(key)
                 normalized.append(event)
                 self._apply_event(state, event)
+                if event.get("name") == "REMOTE_UNLOCK":
+                    self._maybe_auto_unlock(did)
             # 最新在前，保留最近 10 条供传感器属性展示
             state["history"] = list(reversed(normalized[-10:]))
 
@@ -321,6 +328,10 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "data": event.get("data") or {},
                 "created_at": event.get("created_at"),
             }
+            if name == "REMOTE_UNLOCK":
+                now_ts = datetime.now(timezone.utc).timestamp()
+                state["remote_request_at"] = now_ts
+                state["remote_request_expires_at"] = now_ts + 60
 
     def _fire_bus_event(
         self, did: str, device: dict[str, Any], event: dict[str, Any]
@@ -339,6 +350,43 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.hass.bus.async_fire(f"{DOMAIN}_doorbell", payload)
 
     # ------------------------------------------------------------- 远程开锁
+
+    def _maybe_auto_unlock(self, did: str) -> None:
+        """收到门锁 REMOTE_UNLOCK 请求后，如开启自动同意则自动开锁。"""
+        if not self.entry.options.get(CONF_AUTO_UNLOCK):
+            return
+        pwd = str(
+            self.entry.options.get(CONF_UNLOCK_PASSWORD)
+            or self.entry.data.get(CONF_UNLOCK_PASSWORD)
+            or ""
+        ).strip()
+        if not pwd and not self.password_inputs.get(did):
+            _LOGGER.warning(
+                "收到门锁 %s 远程开锁请求，但未配置 6 位安全密码，无法自动开锁",
+                did,
+            )
+            return
+        tasks = getattr(self, "_auto_unlock_tasks", None)
+        if tasks is None:
+            tasks = self._auto_unlock_tasks = {}
+        task = tasks.get(did)
+        if task is not None and not task.done():
+            return
+
+        async def _run() -> None:
+            await asyncio.sleep(0.8)
+            # 请求可能已被其它途径处理/过期
+            state = (self.data or {}).get("states", {}).get(did, {})
+            expires = state.get("remote_request_expires_at") if isinstance(state, dict) else None
+            if not expires or datetime.now(timezone.utc).timestamp() > expires:
+                return
+            try:
+                await self.async_remote_unlock(did)
+                _LOGGER.info("已自动同意门锁 %s 的远程开锁请求", did)
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("自动同意门锁 %s 远程开锁请求失败: %s", did, err)
+
+        tasks[did] = self.hass.async_create_task(_run())
 
     @staticmethod
     def _parse_ctrl_response(response: dict[str, Any]) -> dict[str, Any]:
@@ -412,6 +460,8 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             state["last_command"] = "unlock"
             state["last_command_ack"] = info.get("status")
             state["last_command_at"] = datetime.now(timezone.utc).isoformat()
+            state["remote_request_at"] = None
+            state["remote_request_expires_at"] = None
             self.async_set_updated_data(self.data)
         # 任意方式开锁成功后清空临时输入框，避免明文密码长期留在实体状态里
         password_input = self.password_inputs.get(did)
@@ -452,6 +502,8 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             history.insert(0, normalized)
             del history[10:]
             self.async_set_updated_data(self.data)
+            if normalized.get("name") == "REMOTE_UNLOCK":
+                self._maybe_auto_unlock(did)
             self._fire_bus_event(did, self.data.get("devices", {}).get(did, {}), normalized)
         else:
             _LOGGER.debug(

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 from homeassistant.components.lock import LockEntity, LockEntityFeature
 from homeassistant.config_entries import ConfigEntry
@@ -107,6 +108,17 @@ class KiwikLock(CoordinatorEntity, LockEntity):
             attrs["optimistic"] = True
             attrs["last_command"] = state_data.get("last_command")
             attrs["last_command_at"] = state_data.get("last_command_at")
+        expires = state_data.get("remote_request_expires_at")
+        if expires:
+            attrs["remote_request_pending"] = (
+                datetime.now(timezone.utc).timestamp() <= float(expires)
+            )
+            attrs["remote_request_expires_at"] = datetime.fromtimestamp(
+                float(expires), timezone.utc
+            ).isoformat()
+        abilities = self.coordinator.data.get("abilities", {}).get(self._did, {})
+        if abilities:
+            attrs["abilities"] = abilities
         if users:
             attrs["users"] = [
                 {

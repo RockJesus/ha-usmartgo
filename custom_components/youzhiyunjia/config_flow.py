@@ -20,6 +20,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .client import KiwikAuthError, KiwikClient, KiwikConnectionError
 from .const import (
+    CONF_AUTO_UNLOCK,
     CONF_CLIENT_ID,
     CONF_PASSWORD,
     CONF_POLL_INTERVAL,
@@ -209,5 +210,13 @@ class KiwikOptionsFlowHandler(config_entries.OptionsFlow):
                         else options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
                     ),
                 ): vol.All(int, vol.Range(min=10)),
+                vol.Optional(
+                    CONF_AUTO_UNLOCK,
+                    default=bool(
+                        values.get(CONF_AUTO_UNLOCK)
+                        if CONF_AUTO_UNLOCK in values
+                        else options.get(CONF_AUTO_UNLOCK, False)
+                    ),
+                ): bool,
             }
         )

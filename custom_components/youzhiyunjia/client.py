@@ -106,10 +106,14 @@ def _first_list(data: Any, *keys: str) -> list[Any]:
     return []
 
 
-def build_unlock_data(pk: str, uid: str, unlock: bool = True) -> str:
+def build_unlock_data(
+    pk: str, uid: str, unlock: bool = True, seconds: int | None = None
+) -> str:
     """按官方 H5 协议本地生成远程开锁数据，无需抓包。
 
     pk 以 1002 开头走 Iot.Device 指令缓存（远程开锁），其余走门锁密码指令。
+    官方 H5 远程开锁时 0x1606 缓存指令第 6 字节为开锁持续时间（普通门锁 60 秒，
+    100000001601 为 10 秒），不是 1；写成 1 可能只保持 1 秒导致门实际打不开。
     """
     import base64 as _b64
 
@@ -119,10 +123,13 @@ def build_unlock_data(pk: str, uid: str, unlock: bool = True) -> str:
     if not pk or not uid or uid == "unknown":
         return ""
     flag = 1 if unlock else 0
+    duration = 0 if not unlock else (
+        seconds if seconds is not None else (10 if pk == "100000001601" else 60)
+    )
     if pk.startswith("1002"):
         uid_bytes = uid.encode()
         m = len(uid_bytes)
-        inner = [0, m + 11, 0, 0, 0, flag, 0, m + 5]
+        inner = [0, m + 11, 0, 0, 0, duration, 0, m + 5]
         inner += [CMD_RMUNLK >> 8, CMD_RMUNLK & 0xFF]
         inner += [m + 2, flag, m] + list(uid_bytes)
         return encode_array([CMD_CMDCACHE >> 8, CMD_CMDCACHE & 0xFF] + inner)
@@ -645,22 +652,27 @@ class KiwikClient:
         secure_token: str | None = None,
         timeout: float = 10.0,
     ) -> dict[str, Any]:
-        """通过 WebSocket 发送 Iot.Device Ctrl 指令并等待设备响应。"""
-        if not secure_token:
+        """通过 WebSocket 发送 Iot.Device Ctrl 指令并等待设备响应。
+
+        secure_token=None 时自动用安全密码获取；传空字符串表示该设备不需要校验令牌。
+        """
+        if secure_token is None:
             secure_token = await self.async_get_access_token()
         ws = self._ws
         if ws is None or ws.closed:
             raise KiwikConnectionError("WebSocket 未连接，无法发送开锁指令")
         message_id = str(uuid.uuid4())
+        header: dict[str, Any] = {
+            "namespace": "Iot.Device",
+            "name": "Ctrl",
+            "messageId": message_id,
+            "payloadVersion": 1,
+        }
+        if secure_token:
+            header["secureToken"] = secure_token
         message = {
-            "header": {
-                "namespace": "Iot.Device",
-                "name": "Ctrl",
-                "messageId": message_id,
-                "payloadVersion": 1,
-                "secureToken": secure_token,
-            },
-            "payload": {"did": did, "verify": True, "data": data},
+            "header": header,
+            "payload": {"did": did, "verify": bool(secure_token), "data": data},
         }
         loop = asyncio.get_running_loop()
         future: asyncio.Future[dict[str, Any]] = loop.create_future()

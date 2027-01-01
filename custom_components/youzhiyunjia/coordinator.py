@@ -390,8 +390,15 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         unlock_data = build_unlock_data(pk, uid, True)
         if not unlock_data:
             raise KiwikCommandError("设备信息缺少 pk 或用户 ID，无法生成开锁指令")
-        secure_token = await self.client.async_get_access_token(pwd)
-        response = await self.client.async_send_ctrl(did, unlock_data, secure_token)
+        # 官方 H5：设备 verify=false 时不取 secureToken、payload.verify=false
+        require_verify = bool(device.get("verify", True))
+        if require_verify:
+            secure_token = await self.client.async_get_access_token(pwd)
+        else:
+            secure_token = ""
+        response = await self.client.async_send_ctrl(
+            did, unlock_data, secure_token
+        )
         info = self._parse_ctrl_response(response)
         if info.get("status") not in (0, None):
             raise KiwikCommandError(
@@ -403,6 +410,7 @@ class KiwikCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             state["state"] = "unlocked"
             state["optimistic"] = True
             state["last_command"] = "unlock"
+            state["last_command_ack"] = info.get("status")
             state["last_command_at"] = datetime.now(timezone.utc).isoformat()
             self.async_set_updated_data(self.data)
         # 任意方式开锁成功后清空临时输入框，避免明文密码长期留在实体状态里
